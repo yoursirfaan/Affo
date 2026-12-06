@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Drone Light Show</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #03040c;
+    color: #fff;
+    font-family: system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    height: 100vh;
+    width: 100vw;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #ui {
+    position: fixed;
+    top: 14px;
+    left: 14px;
+    right: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 10;
+    pointer-events: none;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    pointer-events: auto;
+    background: rgba(8, 10, 26, 0.72);
+    backdrop-filter: blur(8px);
+    padding: 8px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  button, label.btn, select, input[type="text"] {
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    outline: none;
+  }
+  button:hover, label.btn:hover { background: rgba(255, 255, 255, 0.22); }
+  input[type="file"] { display: none; }
+  input[type="text"] { width: 130px; cursor: text; }
+  select option { background: #0c0e24; color: #fff; }
+  #hint {
+    position: fixed;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 12px;
+    color: rgba(255,255,255,0.55);
+    pointer-events: none;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div class="controls">
+    <label class="btn">📷 Upload Photo<input type="file" id="photoInput" accept="image/*" /></label>
+    <select id="colorMode">
+      <option value="warm">Warm Gold</option>
+      <option value="photo" selected>Photo Colors</option>
+      <option value="white">Pure White</option>
+    </select>
+    <input type="text" id="captionInput" placeholder="Optional Name..." />
+    <button id="restartBtn">↻ Restart</button>
+    <button id="pauseBtn">⏸ Pause</button>
+    <button id="hideUiBtn">👁 Hide UI</button>
+  </div>
+</div>
+<div id="hint">SPACE: Pause | R: Restart | H: Toggle Controls</div>
+<canvas id="c"></canvas>
+
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+// Timeline (seconds) matching drone_show.py
+const T_LAUNCH = 3.2;
+const T_VORTEX_END = 6.6;
+const T_SPHERE_START = 6.6;
+const T_SPHERE_FORMED = 9.6;
+const T_SPHERE_END = 13.6;
+const T_FACE_START = 13.6;
+const T_FACE_FORMED = 18.2;
+const FIREWORK_START = 7.0;
+const CAM_D = 2.3;
+const WARM = [1.0, 0.80, 0.70];
+
+let W = 0, H = 0, U = 0;
+let drones = [];
+let stars = [];
+let buildings = [];
+let fireworks = [];
+let nextFirework = FIREWORK_START;
+let t = 0;
+let paused = false;
+let lastTime = performance.now();
+let currentImage = null;
+
+function sstep(x) {
+  x = Math.max(0, Math.min(1, x));
+  return x * x * x * (x * (x * 6 - 15) + 10);
+}
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  U = Math.min(W, H * 9 / 16);
+  buildEnvironment();
+}
+window.addEventListener("resize", resize);
+
+function buildEnvironment() {
+  stars = [];
+  const starCount = Math.floor((W * H) / 5500);
+  for (let i = 0; i < starCount; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: Math.random() * H * 0.78,
+      b: 0.25 + Math.random() * 0.55,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+  buildings = [];
+  let x = 0;
+  const base = H * 0.965;
+  while (x < W) {
+    const bw = (0.035 + Math.random() * 0.055) * W;
+    const bh = (0.015 + Math.random() * 0.05) * H;
+    const wins = [];
+    for (let wy = base - bh + 6; wy < base - 4; wy += Math.max(6, H * 0.009)) {
+      for (let wx = x + 4; wx < x + bw - 4; wx += Math.max(6, W * 0.013)) {
+        if (Math.random() < 0.14) wins.push({ x: wx, y: wy });
+      }
+    }
+    buildings.push({ x, y: base - bh, w: bw, h: H - base + bh, wins });
+    x += bw + Math.random() * 0.01 * W;
+  }
+}
+
+function createFallbackPortrait() {
+  const off = document.createElement("canvas");
+  off.width = 300; off.height = 300;
+  const octx = off.getContext("2d");
+  octx.fillStyle = "#000";
+  octx.fillRect(0, 0, 300, 300);
+  const grad = octx.createRadialGradient(150, 140, 20, 150, 150, 120);
+  grad.addColorStop(0, "#ffffff");
+  grad.addColorStop(0.6, "#ff99cc");
+  grad.addColorStop(1, "#000000");
+  octx.fillStyle = grad;
+  octx.beginPath();
+  // Heart / portrait silhouette fallback
+  for (let a = 0; a < Math.PI * 2; a += 0.02) {
+    const hx = 16 * Math.pow(Math.sin(a), 3);
+    const hy = -(13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a));
+    const px = 150 + hx * 6.5;
+    const py = 145 + hy * 6.5;
+    if (a === 0) octx.moveTo(px, py); else octx.lineTo(px, py);
+  }
+  octx.closePath();
+  octx.fill();
+  return off;
+}
+
+function processPortrait(imgSource) {
+  const maxDim = 260;
+  const iw = imgSource.naturalWidth || imgSource.width;
+  const ih = imgSource.naturalHeight || imgSource.height;
+  const scale = Math.min(maxDim / iw, maxDim / ih);
+  const w = Math.max(40, Math.round(iw * scale));
+  const h = Math.max(40, Math.round(ih * scale));
+
+  const off = document.createElement("canvas");
+  off.width = w; off.height = h;
+  const octx = off.getContext("2d");
+  octx.drawImage(imgSource, 0, 0, w, h);
+  const imgData = octx.getImageData(0, 0, w, h).data;
+
+  // Border background detection
+  const cornerCols = [
+    [imgData[0], imgData[1], imgData[2]],
+    [imgData[(w - 1) * 4], imgData[(w - 1) * 4 + 1], imgData[(w - 1) * 4 + 2]],
+    [imgData[((h - 1) * w) * 4], imgData[((h - 1) * w) * 4 + 1], imgData[((h - 1) * w) * 4 + 2]]
+  ];
+  const bgAvg = [
+    (cornerCols[0][0] + cornerCols[1][0] + cornerCols[2][0]) / 3,
+    (cornerCols[0][1] + cornerCols[1][1] + cornerCols[2][1]) / 3,
+    (cornerCols[0][2] + cornerCols[1][2] + cornerCols[2][2]) / 3
+  ];
+
+  const BAYER = [
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5]
+  ];
+
+  const targetN = 5200;
+  const step = Math.max(1.4, Math.sqrt((w * h) / (targetN * 1.45)));
+  const dy = step * 0.866;
+  const points = [];
+  const colorMode = document.getElementById("colorMode").value;
+
+  let jj = 0;
+  for (let y = 1; y < h - 1; y += dy, jj++) {
+    let ii = 0;
+    for (let x = (jj % 2) * step * 0.5 + 1; x < w - 1; x += step, ii++) {
+      const xi = Math.floor(x), yi = Math.floor(y);
+      const nx = (xi - w / 2) / (w / 2);
+      const ny = (yi - h / 2) / (h / 2);
+      if (nx * nx + ny * ny > 1.02) continue;
+
+      const idx = (yi * w + xi) * 4;
+      const r = imgData[idx], g = imgData[idx + 1], b = imgData[idx + 2];
+      const bgDist = Math.hypot(r - bgAvg[0], g - bgAvg[1], b - bgAvg[2]);
+      if (bgDist < 38 && (nx * nx + ny * ny > 0.45)) continue;
+
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const dither = (BAYER[jj % 4][ii % 4] / 16 - 0.5) * 0.32;
+      if (lum + dither > 0.18) {
+        points.push({ x, y, r: r / 255, g: g / 255, b: b / 255, lum });
+      }
+    }
+  }
+
+  // Optional caption text points
+  const caption = document.getElementById("captionInput").value.trim().toUpperCase();
+  let textPts = [];
+  if (caption) {
+    const tcan = document.createElement("canvas");
+    tcan.width = 600; tcan.height = 90;
+    const tctx = tcan.getContext("2d");
+    tctx.fillStyle = "#000";
+    tctx.fillRect(0, 0, 600, 90);
+    tctx.fillStyle = "#fff";
+    tctx.font = "bold 54px sans-serif";
+    tctx.textAlign = "center";
+    tctx.textBaseline = "middle";
+    tctx.fillText(caption, 300, 45);
+    const td = tctx.getImageData(0, 0, 600, 90).data;
+    for (let ty = 4; ty < 86; ty += 3.2) {
+      for (let tx = 10; tx < 590; tx += 3.2) {
+        const idx = (Math.floor(ty) * 600 + Math.floor(tx)) * 4;
+        if (td[idx] > 128) {
+          textPts.push({
+            fx: ((tx - 300) / 600) * 0.85,
+            fy: -0.62 - ((ty - 45) / 90) * 0.11,
+            fz: -0.02,
+            col: [0.85, 0.78, 1.0],
+            bri: 0.95
+          });
+        }
+      }
+    }
+  }
+
+  const PH = 1.12;
+  const sc = Math.min(PH / h, 0.88 / w);
+  const mapped = points.map(p => {
+    const fx = (p.x - w / 2) * sc;
+    const fy = -(p.y - h / 2) * sc + 0.04;
+    const rx = fx / 0.45, ry = fy / 0.56;
+    const fz = -(0.11 * Math.sqrt(Math.max(0, 1 - 0.55 * rx * rx - 0.35 * ry * ry)) + 0.035 * p.lum);
+    let col;
+    if (colorMode === "photo") {
+      const m = Math.max(p.r, p.g, p.b, 0.35);
+      col = [
+        0.68 * (p.r / m) + 0.32 * WARM[0],
+        0.68 * (p.g / m) + 0.32 * WARM[1],
+        0.68 * (p.b / m) + 0.32 * WARM[2]
+      ];
+    } else if (colorMode === "white") {
+      col = [1.0, 0.97, 0.92];
+    } else {
+      col = [...WARM];
+    }
+    return { fx, fy, fz, col, bri: 0.48 + 0.52 * p.lum };
+  }).concat(textPts);
+
+  // Sort bands for coherent morph
+  mapped.sort((a, b) => Math.floor((1 - a.fy) * 24) - Math.floor((1 - b.fy) * 24) || a.fx - b.fx);
+
+  const N = mapped.length;
+  const golden = Math.PI * (1 + Math.sqrt(5));
+  const sphPts = [];
+  for (let i = 0; i < N; i++) {
+    const idx = i + 0.5;
+    const phi = Math.acos(1 - (2 * idx) / N);
+    const th = golden * idx;
+    sphPts.push({
+      sx: Math.sin(phi) * Math.cos(th),
+      sy: Math.cos(phi),
+      sz: Math.sin(phi) * Math.sin(th)
+    });
+  }
+  sphPts.sort((a, b) => Math.floor((1 - a.sy) * 24) - Math.floor((1 - b.sy) * 24) || Math.atan2(a.sx, a.sz) - Math.atan2(b.sx, b.sz));
+
+  drones = mapped.map((m, i) => {
+    const s = sphPts[i];
+    const r = Math.cbrt(Math.random()) * 0.48;
+    const th = Math.random() * Math.PI * 2;
+    const vy = (Math.random() - 0.5) * 0.85;
+    const ynorm = Math.max(0, Math.min(1, (0.65 - m.fy) / 1.3));
+    const isCoolWhite = Math.random() < 0.4;
+    const hue = Math.random();
+    return {
+      ...m, ...s,
+      gx: (Math.random() - 0.5) * 1.0,
+      gy: -0.80 + Math.random() * 0.02,
+      gz: -0.2 + Math.random() * 0.7,
+      vr: r, vth: th, vy,
+      phase: Math.random() * Math.PI * 2,
+      dLaunch: Math.random(),
+      dSphere: Math.random(),
+      dFace: 0.72 * ynorm + 0.28 * Math.random(),
+      arcL: [(Math.random() - 0.5) * 0.08, (Math.random() - 0.5) * 0.08, (Math.random() - 0.5) * 0.08],
+      arcS: [(Math.random() - 0.5) * 0.28, (Math.random() - 0.5) * 0.28, (Math.random() - 0.5) * 0.28],
+      arcF: [(Math.random() - 0.5) * 0.34, (Math.random() - 0.5) * 0.34, (Math.random() - 0.5) * 0.34],
+      scol: isCoolWhite ? [0.80, 0.90, 1.0] : [
+        0.65 + 0.35 * Math.sin(hue * 6.28),
+        0.65 + 0.35 * Math.sin(hue * 6.28 + 2.1),
+        0.65 + 0.35 * Math.sin(hue * 6.28 + 4.2)
+      ]
+    };
+  });
+}
+
+const FW_PALETTE = [
+  [255, 90, 160], [255, 210, 80], [90, 255, 160],
+  [80, 200, 255], [190, 110, 255], [255, 140, 60]
+];
+
+function spawnFirework() {
+  const zone = Math.random();
+  const fx = zone < 0.38 ? 0.08 + Math.random() * 0.22 : zone < 0.76 ? 0.70 + Math.random() * 0.22 : 0.30 + Math.random() * 0.40;
+  const fy = (fx > 0.30 && fx < 0.70) ? 0.07 + Math.random() * 0.13 : 0.08 + Math.random() * 0.32;
+  const cx = fx * W, cy = fy * H;
+  const col = FW_PALETTE[Math.floor(Math.random() * FW_PALETTE.length)];
+  const s0 = U * (0.16 + Math.random() * 0.09);
+  const count = 95;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = s0 * (0.35 + Math.random() * 0.65);
+    fireworks.push({
+      x: cx, y: cy,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp,
+      life: 1.4 + Math.random() * 0.9,
+      maxLife: 2.0,
+      col: Math.random() < 0.22 ? [255, 255, 255] : col
+    });
+  }
+}
+
+function blendPos(ax, ay, az, bx, by, bz, u, delay, arc, span = 0.6) {
+  const e = sstep((u - delay * span) / (1 - span));
+  const s = Math.sin(Math.PI * e);
+  return [
+    ax + (bx - ax) * e + arc[0] * s,
+    ay + (by - ay) * e + arc[1] * s,
+    az + (bz - az) * e + arc[2] * s
+  ];
+}
+
+function render(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+  if (!paused) {
+    t += dt;
+    if (t > 42) { t = 0; fireworks = []; nextFirework = FIREWORK_START; }
+  }
+
+  // Sky background gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, "#03040c");
+  grad.addColorStop(0.6, "#080718");
+  grad.addColorStop(1, "#220e3a");
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Twinkling stars
+  for (const s of stars) {
+    const alpha = s.b * (0.55 + 0.45 * Math.sin(t * 2 + s.phase));
+    ctx.fillStyle = `rgba(235, 240, 255, ${alpha.toFixed(2)})`;
+    ctx.fillRect(s.x, s.y, 1.5, 1.5);
+  }
+
+  // Fireworks update & draw
+  if (!paused) {
+    while (t >= nextFirework) {
+      spawnFirework();
+      nextFirework += 0.8 + Math.random() * 1.1;
+    }
+    for (let i = fireworks.length - 1; i >= 0; i--) {
+      const p = fireworks[i];
+      p.vx *= Math.exp(-1.7 * dt);
+      p.vy = p.vy * Math.exp(-1.7 * dt) + U * 0.08 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+      if (p.life <= 0) fireworks.splice(i, 1);
+    }
+  }
+
+  ctx.globalCompositeOperation = "lighter";
+  for (const p of fireworks) {
+    const f = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = `rgba(${p.col[0]}, ${p.col[1]}, ${p.col[2]}, ${(f * 0.9).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Camera sway
+  const sway = sstep((t - T_FACE_START - 1.5) / 4.0);
+  const yaw = 0.17 * Math.sin(0.55 * (t - T_FACE_START)) * sway + 0.05 * Math.sin(0.4 * t);
+  const pitch = 0.04 * Math.sin(0.43 * t) * sway;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+
+  const ww = sstep((t - 7.5) / 2.5);
+  const tw = sstep((t - T_FACE_START - 1.0) / (T_FACE_FORMED - T_FACE_START));
+  const launchFade = Math.min(1, t / 0.6);
+  const R = 0.355 * (1 + 0.012 * Math.sin(2.2 * t));
+  const sa = 0.75 * t, stl = 0.32;
+  const csa = Math.cos(sa), ssa = Math.sin(sa), cstl = Math.cos(stl), sstl = Math.sin(stl);
+  const waveY = 0.75 - ((t - T_FACE_FORMED) % 5.5) * 0.42;
+
+  const projected = [];
+  for (let i = 0; i < drones.length; i++) {
+    const d = drones[i];
+    // Vortex pos
+    const om = 0.55 / (0.22 + d.vr);
+    const vth = d.vth + om * t;
+    const vx = d.vr * Math.cos(vth) + 0.12 * Math.sin(0.5 * t);
+    const vy = d.vy + 0.04 * Math.sin(1.7 * t + d.phase) + 0.06 * Math.sin(0.37 * t) + 0.02;
+    const vz = d.vr * Math.sin(vth);
+
+    // Sphere pos
+    const rx = d.sx * csa + d.sz * ssa;
+    const rz = -d.sx * ssa + d.sz * csa;
+    const ry2 = d.sy * cstl - rz * sstl;
+    const rz2 = d.sy * sstl + rz * cstl;
+    const spx = rx * R, spy = ry2 * R + 0.03, spz = rz2 * R;
+
+    let px, py, pz;
+    if (t < T_LAUNCH) {
+      [px, py, pz] = blendPos(d.gx, d.gy, d.gz, vx, vy, vz, t / T_LAUNCH, d.dLaunch, d.arcL, 0.7);
+    } else if (t < T_SPHERE_START) {
+      px = vx; py = vy; pz = vz;
+    } else if (t < T_SPHERE_FORMED) {
+      [px, py, pz] = blendPos(vx, vy, vz, spx, spy, spz, (t - T_SPHERE_START) / (T_SPHERE_FORMED - T_SPHERE_START), d.dSphere, d.arcS);
+    } else if (t < T_FACE_START) {
+      px = spx; py = spy; pz = spz;
+    } else if (t < T_FACE_FORMED) {
+      [px, py, pz] = blendPos(spx, spy, spz, d.fx, d.fy, d.fz, (t - T_FACE_START) / (T_FACE_FORMED - T_FACE_START), d.dFace, d.arcF, 0.65);
+    } else {
+      px = d.fx + 0.0015 * Math.sin(2 * t + d.phase);
+      py = d.fy + 0.0015 * Math.cos(2.3 * t + d.phase * 2);
+      pz = d.fz;
+    }
+
+    // Camera transform
+    const x1 = px * cy + pz * sy;
+    const z1 = -px * sy + pz * cy;
+    const y2 = py * cp - z1 * sp;
+    const z2 = py * sp + z1 * cp;
+    const k = CAM_D / (CAM_D + z2);
+    const sx = W * 0.5 + x1 * k * U;
+    const syScreen = H * 0.47 - y2 * k * U;
+
+    // Color & brightness
+    const c0 = d.scol[0] + (WARM[0] - d.scol[0]) * ww;
+    const c1 = d.scol[1] + (WARM[1] - d.scol[1]) * ww;
+    const c2 = d.scol[2] + (WARM[2] - d.scol[2]) * ww;
+    const rCol = Math.round((c0 + (d.col[0] - c0) * tw) * 255);
+    const gCol = Math.round((c1 + (d.col[1] - c1) * tw) * 255);
+    const bCol = Math.round((c2 + (d.col[2] - c2) * tw) * 255);
+
+    let bri = (1.0 + (d.bri - 1.0) * tw) * (0.86 + 0.14 * Math.sin(t * 6.0 + d.phase * 3));
+    bri *= (1 - 0.35 * Math.max(0, Math.min(1, (z2 + 0.4) / 0.8))) * launchFade;
+    if (t > T_FACE_FORMED) {
+      bri *= 1 + 0.32 * Math.exp(-Math.pow((py - waveY) / 0.09, 2));
+    }
+    projected.push({ sx, sy: syScreen, z: z2, r: rCol, g: gCol, b: bCol, a: Math.min(1, bri) });
+  }
+
+  projected.sort((a, b) => b.z - a.z);
+  const dotR = Math.max(1.2, U / 540);
+  for (const d of projected) {
+    ctx.fillStyle = `rgba(${d.r}, ${d.g}, ${d.b}, ${d.a.toFixed(2)})`;
+    ctx.fillRect(d.sx - dotR * 0.5, d.sy - dotR * 0.5, dotR * 1.4, dotR * 1.4);
+  }
+
+  // City Skyline foreground
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#020206";
+  for (const b of buildings) {
+    ctx.fillRect(b.x, b.y, b.w + 1, b.h);
+    ctx.fillStyle = "rgba(255, 200, 120, 0.72)";
+    for (const w of b.wins) ctx.fillRect(w.x, w.y, 2, 2);
+    ctx.fillStyle = "#020206";
+  }
+
+  requestAnimationFrame(render);
+}
+
+// UI Handlers
+document.getElementById("photoInput").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    currentImage = img;
+    processPortrait(img);
+    t = 0; fireworks = []; nextFirework = FIREWORK_START;
+  };
+  img.src = URL.createObjectURL(file);
+});
+
+document.getElementById("colorMode").addEventListener("change", () => {
+  if (currentImage) processPortrait(currentImage);
+});
+
+document.getElementById("captionInput").addEventListener("input", () => {
+  if (currentImage) processPortrait(currentImage);
+});
+
+document.getElementById("restartBtn").addEventListener("click", () => {
+  t = 0; fireworks = []; nextFirework = FIREWORK_START;
+});
+
+document.getElementById("pauseBtn").addEventListener("click", (e) => {
+  paused = !paused;
+  e.target.textContent = paused ? "▶ Play" : "⏸ Pause";
+});
+
+document.getElementById("hideUiBtn").addEventListener("click", () => {
+  const ui = document.getElementById("ui");
+  const hint = document.getElementById("hint");
+  const hidden = ui.style.display === "none";
+  ui.style.display = hidden ? "flex" : "none";
+  hint.style.display = hidden ? "block" : "none";
+});
+
+window.addEventListener("keydown", (e) => {
+  if (document.activeElement.tagName === "INPUT") return;
+  if (e.code === "Space") { e.preventDefault(); document.getElementById("pauseBtn").click(); }
+  if (e.key.toLowerCase() === "r") document.getElementById("restartBtn").click();
+  if (e.key.toLowerCase() === "h") document.getElementById("hideUiBtn").click();
+});
+
+// Init: try loading default photo.jpg if present in same folder, else fallback shape
+resize();
+const defaultImg = new Image();
+defaultImg.onload = () => { currentImage = defaultImg; processPortrait(defaultImg); };
+defaultImg.onerror = () => { currentImage = createFallbackPortrait(); processPortrait(currentImage); };
+defaultImg.src = "photo.jpg";
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
